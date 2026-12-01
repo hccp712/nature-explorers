@@ -1,0 +1,200 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: classes/{classId}
+    // Document ID: auto-generated or custom class ID
+    // Fields:
+    //   - name: string (required, 1..50 chars) - class display name
+    //   - open: bool (required) - whether students can access/list the class
+    //   - ownerId: string (required, immutable, 1..128 chars) - teacher UID
+    //   - createdAt: string (optional, immutable, 1..64 chars) - creation timestamp string
+    //
+    // Collection: students/{studentId}
+    // Document ID: auto-generated or custom student ID
+    // Fields:
+    //   - classId: string (required, immutable, 1..128 chars) - parent class ID
+    //   - num: number (required, >= 1 and <= 10000) - student number
+    //   - name: string (required, 1..40 chars) - student display name
+    //   - active: bool (required) - whether student is active
+    //   - seen: list (required, max 500 items) - list of seen observation IDs
+    //   - ownerId: string (required, immutable, 1..128 chars) - teacher UID
+    //
+    // Collection: obs/{obsId}
+    // Document ID: auto-generated or custom observation ID
+    // Fields:
+    //   - classId: string (required, immutable, 1..128 chars) - parent class ID
+    //   - studentId: string (required, immutable, 1..128 chars) - student doc ID
+    //   - studentUid: string (required, immutable, 1..128 chars) - Firebase Auth UID of creator
+    //   - at: string (optional, <= 64 chars) - observation timestamp string
+    //   - cat: string (required, in ['식물', '곤충', '기타', '미확인']) - category
+    //   - subject: string (optional, <= 200 chars) - observation subject/title
+    //   - text: string (optional, <= 5000 chars) - observation description
+    //   - textSrc: string (optional, <= 50 chars) - text input source
+    //   - photos: list (required, 1..5 items) - photo URLs or data URIs
+    //   - audio: string or null (optional, <= 300000 chars) - audio URL or data URI
+    //   - status: string (required, in ['pending', 'shared', 'hidden']) - moderation status
+    //   - hide: list (required, max 500 items) - hidden flags/IDs
+    //   - info: string (optional, <= 2000 chars) - teacher feedback or extra info
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isTeacher() {
+      return isSignedIn() &&
+             request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isClassOwner(classId) {
+      return isTeacher() &&
+             classId is string &&
+             classId.size() > 0 &&
+             exists(/databases/$(database)/documents/classes/$(classId)) &&
+             get(/databases/$(database)/documents/classes/$(classId)).data.ownerId == request.auth.uid;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidClass(data) {
+      return hasOnlyAllowedFields(['name', 'open', 'ownerId', 'createdAt']) &&
+             hasRequiredFields(['name', 'open', 'ownerId']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 50 &&
+             data.open is bool &&
+             data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 &&
+             isValidOptionalString(data, 'createdAt', 64);
+    }
+
+    function isValidStudent(data) {
+      return hasOnlyAllowedFields(['classId', 'num', 'name', 'active', 'seen', 'ownerId']) &&
+             hasRequiredFields(['classId', 'num', 'name', 'active', 'seen', 'ownerId']) &&
+             data.classId is string && data.classId.size() > 0 && data.classId.size() <= 128 &&
+             data.num is number && data.num >= 1 && data.num <= 10000 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 40 &&
+             data.active is bool &&
+             data.seen is list && data.seen.size() <= 500 &&
+             data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128;
+    }
+
+    function isValidObs(data) {
+      return hasOnlyAllowedFields([
+               'classId', 'studentId', 'studentUid', 'at', 'cat',
+               'subject', 'text', 'textSrc', 'photos', 'audio',
+               'status', 'hide', 'info'
+             ]) &&
+             hasRequiredFields([
+               'classId', 'studentId', 'studentUid', 'cat', 'photos', 'status', 'hide'
+             ]) &&
+             data.classId is string && data.classId.size() > 0 && data.classId.size() <= 128 &&
+             data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 128 &&
+             data.studentUid is string && data.studentUid.size() > 0 && data.studentUid.size() <= 128 &&
+             isValidOptionalString(data, 'at', 64) &&
+             data.cat in ['식물', '곤충', '기타', '미확인'] &&
+             isValidOptionalString(data, 'subject', 200) &&
+             isValidOptionalString(data, 'text', 5000) &&
+             isValidOptionalString(data, 'textSrc', 50) &&
+             data.photos is list && data.photos.size() >= 1 && data.photos.size() <= 5 &&
+             (!('audio' in data) || data.audio == null || (data.audio is string && data.audio.size() <= 300000)) &&
+             data.status in ['pending', 'shared', 'hidden'] &&
+             data.hide is list && data.hide.size() <= 500 &&
+             isValidOptionalString(data, 'info', 2000);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /classes/{classId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.open == true ||
+                      (isTeacher() && resource.data.ownerId == request.auth.uid));
+
+      allow create: if isTeacher() &&
+                       isValidClass(request.resource.data) &&
+                       request.resource.data.ownerId == request.auth.uid;
+
+      allow update: if isTeacher() &&
+                       resource.data.ownerId == request.auth.uid &&
+                       isValidClass(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+
+      allow delete: if isTeacher() &&
+                       resource.data.ownerId == request.auth.uid;
+    }
+
+    match /students/{studentId} {
+      allow read: if isSignedIn();
+
+      allow create: if isTeacher() &&
+                       isValidStudent(request.resource.data) &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       isClassOwner(request.resource.data.classId);
+
+      allow update: if isValidStudent(request.resource.data) &&
+                       (
+                         (isTeacher() &&
+                          resource.data.ownerId == request.auth.uid &&
+                          areImmutableFieldsUnchanged(['ownerId', 'classId'])) ||
+                         (isSignedIn() &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seen']))
+                       );
+
+      allow delete: if isTeacher() &&
+                       resource.data.ownerId == request.auth.uid;
+    }
+
+    match /obs/{obsId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.status == 'shared' ||
+                      resource.data.studentUid == request.auth.uid ||
+                      isClassOwner(resource.data.classId));
+
+      allow create: if isSignedIn() &&
+                       isValidObs(request.resource.data) &&
+                       request.resource.data.studentUid == request.auth.uid &&
+                       request.resource.data.status == 'pending' &&
+                       request.resource.data.cat == '미확인' &&
+                       exists(/databases/$(database)/documents/classes/$(request.resource.data.classId));
+
+      allow update: if isClassOwner(resource.data.classId) &&
+                       isValidObs(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['studentUid', 'classId', 'studentId']);
+
+      allow delete: if isClassOwner(resource.data.classId);
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 어린이가 직접 주변의 자연(식물, 곤충 등)을 사진으로 찍고 목소리로 관찰 이야기를 기록하며, 선생님이 이를 검토해 학급 친구들과 공유할 수 있는 교육용 웹 애플리케이션입니다.
 
-> **참고:** 현재 버전은 별도 백엔드(Firebase, Google Drive, Gemini 서버 등) 연결 전의 **로컬 데모 모드**로 동작하며, 모든 데이터는 브라우저의 `IndexedDB`에 기기별로 저장됩니다.
+> **참고:** Firebase(Authentication Google 로그인 · 익명 로그인, Cloud Firestore)와 연동되어 클라우드 기반으로 동작합니다.
 
 ---
 
@@ -38,7 +38,7 @@
 ## 🛠 기술 스택
 
 - **Frontend**: HTML5, CSS3, Vanilla JavaScript (`ES6+`)
-- **Storage**: 브라우저 `IndexedDB` (`ggoma` 데이터베이스)
+- **Storage & Auth**: Firebase (`Cloud Firestore`, `Firebase Authentication` - Google 로그인 / 익명 로그인)
 - **Web APIs**:
   - `MediaRecorder` & `getUserMedia` (음성 녹음)
   - `SpeechSynthesis` (한국어 음성 안내 TTS)
