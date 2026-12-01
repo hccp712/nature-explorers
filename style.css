@@ -1,0 +1,34 @@
+:root{--g:#8CBF75;--sun:#F8D77B;--sky:#9DD5F2;--pet:#F4B5A5;--bg:#FFF9ED;--ink:#2d3a24}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:20px/1.5 "Jua","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:6px 16px;background:var(--g);font-weight:800;font-size:22px}
+.panda{width:44px;height:44px;vertical-align:middle;margin-right:6px}
+main{flex:1;width:100%;max-width:960px;margin:0 auto;padding:16px}
+footer{font-size:14px;text-align:center;padding:8px;background:var(--sun)}
+.c{display:flex;flex-direction:column;gap:14px;align-items:center;text-align:center}
+.c .panda{width:140px;height:140px;margin:0}
+h1,h2,h3{margin:.3em 0}
+.b{min-height:64px;width:100%;max-width:420px;border:3px solid var(--ink);border-radius:28px;font:inherit;font-weight:800;padding:10px 20px;cursor:pointer;background:#fff;color:var(--ink);box-shadow:0 4px 0 var(--ink)}
+.b:active{transform:translateY(3px);box-shadow:0 1px 0 var(--ink)}
+.g{background:var(--g)}.s{background:var(--sun)}.k{background:var(--sky)}.p{background:var(--pet)}
+.b:disabled{opacity:.45;cursor:not-allowed}
+.sm{min-height:48px;border:2px solid var(--ink);border-radius:20px;background:#fff;font:inherit;font-size:16px;padding:6px 14px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:4px solid #1b6fa8;outline-offset:2px}
+select,input,textarea{font:inherit;font-size:18px;padding:10px;border:2px solid var(--ink);border-radius:14px;width:100%;max-width:420px;background:#fff;color:var(--ink)}
+textarea{min-height:90px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;width:100%}
+.card{background:#fff;border:2px solid var(--ink);border-radius:20px;padding:12px;text-align:left}
+.th{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:14px;background:#eee}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tn{position:relative;width:96px}.tn img{width:96px;height:96px;object-fit:cover;border-radius:12px;border:2px solid var(--ink)}
+.tn button{position:absolute;top:-8px;right:-8px;width:36px;height:36px;border-radius:50%;border:2px solid var(--ink);background:var(--pet);font-size:16px;cursor:pointer}
+.q{background:var(--sky);border-radius:20px;padding:14px 18px;font-size:24px;font-weight:800}
+.tag{display:inline-block;border:2px solid var(--ink);border-radius:12px;padding:0 10px;font-size:15px;background:var(--sun)}
+.eg{background:#e8f4dc;border:2px dashed var(--ink);border-radius:16px;padding:10px 14px;text-align:left;width:100%}
+.sc{overflow-x:auto;width:100%}
+table{width:100%;border-collapse:collapse;font-size:16px}td,th{border-bottom:1px solid #cfc8b4;padding:8px;text-align:left}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.tabs .on{background:var(--g);font-weight:800}
+.t{display:flex;flex-direction:column;gap:12px}
+#toast{position:fixed;left:50%;bottom:50px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 20px;border-radius:20px;display:none;max-width:90vw;z-index:9}
+#toast.show{display:block}
+@media(prefers-reduced-motion:no-preference){.pulse{animation:p 1s infinite}@keyframes p{50%{transform:scale(1.05)}}}
