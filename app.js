@@ -16,6 +16,8 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,6 +28,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 let S = { classes: [], students: [], obs: [] };
 let V = { v: 'home' }, N = null, cur = null, T = 'd', F = {}, user = null, loading = false;
+let driveToken = sessionStorage.getItem('gd_token') || '';
+let driveFolderId = sessionStorage.getItem('gd_folder') || '';
 
 const PANDA = `<svg class="panda" viewBox="0 0 100 100" aria-hidden="true"><circle cx="22" cy="24" r="12" fill="#c1502e"/><circle cx="78" cy="24" r="12" fill="#c1502e"/><circle cx="50" cy="56" r="36" fill="#d9663a"/><ellipse cx="50" cy="66" rx="22" ry="17" fill="#fff"/><circle cx="38" cy="52" r="5" fill="#2d3a24"/><circle cx="62" cy="52" r="5" fill="#2d3a24"/><ellipse cx="50" cy="62" rx="5" ry="3.5" fill="#2d3a24"/><circle cx="77" cy="74" r="12" fill="none" stroke="#8a6a2a" stroke-width="4"/><path d="M86 83l9 9" stroke="#8a6a2a" stroke-width="5" stroke-linecap="round"/></svg>`;
 
@@ -50,9 +54,89 @@ const BADGES = [
 const QS = ['어떤 색이 보여요?', '어떤 모양인지 눈으로 살펴볼까요?', '크기는 내 손보다 큰가요, 작은가요?', '가장 신기한 곳은 어디예요?'];
 
 const out = async () => {
-  if (cur?.role === 't') { try { await signOut(auth); } catch (e) {} }
+  if (cur?.role === 't') {
+    try { await signOut(auth); } catch (e) {}
+    driveToken = ''; driveFolderId = '';
+    sessionStorage.removeItem('gd_token');
+    sessionStorage.removeItem('gd_folder');
+  }
   cur = null; N = null; S = { classes: [], students: [], obs: [] }; go('home');
 };
+
+/* Google Drive ("내 드라이브/관찰일기") 동기화 */
+async function gdFetch(url, opt = {}) {
+  const res = await fetch(url, { ...opt, headers: { Authorization: `Bearer ${driveToken}`, ...(opt.headers || {}) } });
+  if (res.status === 401) {
+    driveToken = ''; sessionStorage.removeItem('gd_token');
+    throw new Error('DRIVE_AUTH_EXPIRED');
+  }
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`DRIVE_ERR_${res.status}: ${msg}`);
+  }
+  return res.json();
+}
+
+async function ensureDriveFolder() {
+  if (driveFolderId) return driveFolderId;
+  const q = encodeURIComponent("name='관찰일기' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  const found = await gdFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+  if (found.files && found.files.length) {
+    driveFolderId = found.files[0].id;
+  } else {
+    const created = await gdFetch('https://www.googleapis.com/drive/v3/files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '관찰일기', mimeType: 'application/vnd.google-apps.folder' })
+    });
+    driveFolderId = created.id;
+  }
+  sessionStorage.setItem('gd_folder', driveFolderId);
+  return driveFolderId;
+}
+
+async function upsertDriveJson(filename, obj) {
+  const folderId = await ensureDriveFolder();
+  const q = encodeURIComponent(`name='${filename}' and '${folderId}' in parents and trashed=false`);
+  const found = await gdFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+  const content = JSON.stringify(obj, null, 2);
+  const meta = found.files?.length ? { name: filename } : { name: filename, parents: [folderId] };
+  const boundary = 'ggoma_drive_' + Date.now();
+  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${content}\r\n--${boundary}--`;
+  const url = found.files?.length
+    ? `https://www.googleapis.com/upload/drive/v3/files/${found.files[0].id}?uploadType=multipart`
+    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+  const method = found.files?.length ? 'PATCH' : 'POST';
+  return gdFetch(url, { method, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+}
+
+async function syncDrive(silent = true) {
+  if (!driveToken) {
+    if (!silent) toast('구글 드라이브 권한이 만료되었어요. 다시 로그인해 주세요.');
+    return false;
+  }
+  try {
+    await upsertDriveJson('학급_학생_정보.json', {
+      updatedAt: kst(),
+      teacher: cur?.name || '',
+      classes: S.classes,
+      students: S.students
+    });
+    await upsertDriveJson('관찰일지_목록.json', {
+      updatedAt: kst(),
+      observations: S.obs.map(o => ({ ...o, photoCount: (o.photos || []).length }))
+    });
+    if (!silent) toast('구글 드라이브 "관찰일기" 폴더에 저장했어요!');
+    return true;
+  } catch (e) {
+    console.warn('Drive sync error:', e);
+    if (!silent) {
+      if (e.message === 'DRIVE_AUTH_EXPIRED') toast('드라이브 인증이 만료되었어요. 다시 Google 로그인해 주세요.');
+      else toast('구글 드라이브 저장에 실패했어요. (Drive API 설정을 확인해 주세요)');
+    }
+    return false;
+  }
+}
 
 /* Firestore 데이터 로더 */
 async function ensureAnonAuth() {
@@ -61,18 +145,19 @@ async function ensureAnonAuth() {
 }
 
 async function openStudentLogin() {
-  loading = true; R();
+  V = { v: 'sl' };
+  loading = true;
+  S.classes = []; S.students = [];
+  R();
   try {
     await ensureAnonAuth();
     const q = query(collection(db, 'classes'), where('open', '==', true));
     const snap = await getDocs(q);
     S.classes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    S.students = [];
-    go('sl');
     say('내가 다니는 반을 골라 주세요.');
   } catch (e) {
     console.error(e);
-    toast('학급 정보를 불러오지 못했어요. 잠시 후 다시 눌러 주세요.');
+    toast('학급 정보를 불러오지 못했어요: ' + (e.message || '권한 확인 필요'));
   } finally {
     loading = false; R();
   }
@@ -137,10 +222,17 @@ async function tSignIn() {
   loading = true; R();
   try {
     const res = await signInWithPopup(auth, googleProvider);
+    const cred = GoogleAuthProvider.credentialFromResult(res);
+    if (cred?.accessToken) {
+      driveToken = cred.accessToken;
+      sessionStorage.setItem('gd_token', driveToken);
+      driveFolderId = ''; sessionStorage.removeItem('gd_folder');
+    }
     user = res.user;
     cur = { role: 't', uid: user.uid, name: user.displayName || user.email };
     await loadTeacherData();
     go('th');
+    if (driveToken && S.classes.length) syncDrive(true);
   } catch (e) {
     console.error(e);
     toast('Google 로그인에 실패했어요. 팝업 차단을 확인해 주세요.');
@@ -155,7 +247,7 @@ const VIEWS = {
 
   sl: () => {
     const cs = S.classes.filter(c => c.open), cid = V.c || '', st = S.students.filter(s => s.classId === cid && s.active).sort((a, b) => a.num - b.num);
-    return `<section class=c><h2>🏫 내가 다니는 반을 골라 주세요.</h2>${SP('내가 다니는 반을 골라 주세요.')}<select id=cl onchange="selectClass(this.value)"><option value="">반 고르기</option>${cs.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>${cs.length ? '' : '<p>열려 있는 수업이 없어요. 선생님께 알려 주세요.</p>'}${cid ? `<select id=st><option value="">내 이름 고르기</option>${st.map(s => `<option value="${s.id}">${s.num}번 ${esc(s.name)}</option>`).join('')}</select><button class="b g" ${loading ? 'disabled' : ''} onclick="enter()">들어가기</button>` : ''}<button class=sm onclick="go('home')">처음으로</button></section>`;
+    return `<section class=c><h2>🏫 내가 다니는 반을 골라 주세요.</h2>${SP('내가 다니는 반을 골라 주세요.')}${loading ? '<p class=tag>불러오는 중…</p>' : ''}<select id=cl onchange="selectClass(this.value)"><option value="">반 고르기</option>${cs.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>${!loading && !cs.length ? '<p>열려 있는 수업이 없어요. 선생님께 알려 주세요.</p>' : ''}${cid ? `<select id=st><option value="">내 이름 고르기</option>${st.map(s => `<option value="${s.id}">${s.num}번 ${esc(s.name)}</option>`).join('')}</select><button class="b g" ${loading ? 'disabled' : ''} onclick="enter()">들어가기</button>` : ''}<button class=sm onclick="go('home')">처음으로</button></section>`;
   },
 
   sh: () => {
@@ -200,11 +292,11 @@ const VIEWS = {
     return `<section><h2>🏅 탐험 배지</h2><button class=sm onclick="go('sh')">← 홈</button><div class=grid style="margin-top:12px">${BADGES.map(b => { const y = b[3](m); return `<div class=card style="${y ? 'background:var(--sun)' : ''}"><div style="font-size:48px;${y ? '' : 'filter:grayscale(1);opacity:.5'}">${b[0]}</div><b>${b[1]}</b><br>${b[2]}<br>${y ? '✅ 얻었어요!' : '🔒 아직이에요'}</div>`; }).join('')}</div></section>`;
   },
 
-  tl: () => `<section class=c><h2>👩‍🏫 선생님 로그인</h2><p>Google 계정으로 로그인하여 학급과 학생들의 관찰일지를 관리하세요.</p><button class="b g" ${loading ? 'disabled' : ''} onclick="tSignIn()">🔐 Google 계정으로 로그인</button><button class=sm onclick="go('home')">처음으로</button></section>`,
+  tl: () => `<section class=c><h2>👩‍🏫 선생님 로그인</h2><p>Google 계정으로 로그인하여 학급·학생을 관리하고 Google 드라이브(<b>관찰일기</b> 폴더)에 저장하세요.</p><button class="b g" ${loading ? 'disabled' : ''} onclick="tSignIn()">🔐 Google 계정으로 로그인</button><button class=sm onclick="go('home')">처음으로</button></section>`,
 
   th: () => {
     const tab = (k, n) => `<button class="sm ${T === k ? 'on' : ''}" onclick="setTab('${k}')">${n}</button>`;
-    return `<section class=t><div class=row style="justify-content:space-between"><span>👤 ${esc(cur?.name || '')}</span><button class=sm onclick="loadTeacherData()">🔄 새로고침</button></div><div class=tabs>${tab('d', '대시보드')}${tab('m', '학급·학생')}${tab('l', '일지 목록')}</div>${{ d: tDash, m: tMng, l: tList }[T]()}</section>`;
+    return `<section class=t><div class=row style="justify-content:space-between"><span>👤 ${esc(cur?.name || '')}</span><div class=row><button class=sm onclick="syncDrive(false)">☁️ 드라이브 저장</button><button class=sm onclick="loadTeacherData()">🔄 새로고침</button></div></div><div class=tabs>${tab('d', '대시보드')}${tab('m', '학급·학생')}${tab('l', '일지 목록')}</div>${{ d: tDash, m: tMng, l: tList }[T]()}</section>`;
   },
 
   td: () => {
@@ -370,6 +462,7 @@ async function tSave(id) {
   const patch = { text: $('#tx').value, subject: $('#sb').value.trim(), cat: $('#ct').value, info: $('#inf').value };
   await updateDoc(doc(db, 'obs', id), patch);
   Object.assign(o, patch);
+  syncDrive(true);
   toast('저장했어요');
 }
 
@@ -378,6 +471,7 @@ async function tPub(id, st) {
   await tSave(id);
   await updateDoc(doc(db, 'obs', id), { status: st });
   O(id).status = st;
+  syncDrive(true);
   toast(st === 'shared' ? '학급에 공개했어요' : '비공개로 바꿨어요');
   go('th');
 }
@@ -386,37 +480,56 @@ async function tDel(id) {
   if (!confirm('이 일지를 완전히 삭제할까요? 되돌릴 수 없어요.')) return;
   await deleteDoc(doc(db, 'obs', id));
   S.obs = S.obs.filter(o => o.id !== id);
+  syncDrive(true);
   go('th');
 }
 
 async function addC() {
   const n = $('#nc').value.trim(); if (!n) return toast('학급 이름을 써 주세요');
-  const data = { name: n, open: false, ownerId: user.uid, createdAt: kst() };
-  const ref = await addDoc(collection(db, 'classes'), data);
-  S.classes.push({ id: ref.id, ...data });
-  R();
+  try {
+    const data = { name: n, open: true, ownerId: user.uid, createdAt: kst() };
+    const ref = await addDoc(collection(db, 'classes'), data);
+    S.classes.push({ id: ref.id, ...data });
+    syncDrive(true);
+    toast(`'${n}' 학급을 추가했어요 (수업 열림)`);
+    R();
+  } catch (e) {
+    console.error(e);
+    toast('학급 추가에 실패했어요.');
+  }
 }
 
 async function addS() {
   const c = $('#sc').value, n = +$('#sn').value, m = $('#sm').value.trim();
   if (!c || !n || !m) return toast('학급, 번호, 이름을 모두 써 주세요');
   if (S.students.some(s => s.classId === c && s.num === n)) return toast('이 학급에 같은 번호가 있어요');
-  const data = { classId: c, num: n, name: m, active: true, seen: [], ownerId: user.uid };
-  const ref = await addDoc(collection(db, 'students'), data);
-  S.students.push({ id: ref.id, ...data });
-  R();
+  try {
+    const data = { classId: c, num: n, name: m, active: true, seen: [], ownerId: user.uid };
+    const ref = await addDoc(collection(db, 'students'), data);
+    S.students.push({ id: ref.id, ...data });
+    syncDrive(true);
+    toast(`${n}번 ${m} 학생을 추가했어요`);
+    R();
+  } catch (e) {
+    console.error(e);
+    toast('학생 추가에 실패했어요.');
+  }
 }
 
 async function toggleClass(cid) {
   const c = C(cid); const next = !c.open;
   await updateDoc(doc(db, 'classes', cid), { open: next });
-  c.open = next; R();
+  c.open = next;
+  syncDrive(true);
+  R();
 }
 
 async function toggleStudent(sid) {
   const s = St(sid); const next = !s.active;
   await updateDoc(doc(db, 'students', sid), { active: next });
-  s.active = next; R();
+  s.active = next;
+  syncDrive(true);
+  R();
 }
 
 function exp() {
@@ -440,7 +553,7 @@ function exp() {
 Object.assign(window, {
   go, say, out, openStudentLogin, selectClass, enter, newObs, step, addPhoto, rmPhoto,
   nextQ, recStart, recStop, submit, finishObs, goTeacher, tSignIn, setTab, setF, resetF,
-  goPending, hid, tSave, tPub, tDel, addC, addS, toggleClass, toggleStudent, exp, loadTeacherData
+  goPending, hid, tSave, tPub, tDel, addC, addS, toggleClass, toggleStudent, exp, loadTeacherData, syncDrive
 });
 
 onAuthStateChanged(auth, u => { user = u; });
